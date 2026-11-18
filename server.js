@@ -16,6 +16,7 @@ try {
 } catch {}
 
 const PORT = process.env.PORT || 3000;
+const HOST = process.env.HOST || '127.0.0.1';
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css' };
 
 // ---- Sessions: laufen serverseitig, unabhängig vom Browser; gespeichert in data/<id>.json ----
@@ -229,4 +230,6 @@ http.createServer(async (req, res) => {
     if (!res.headersSent) json(res, 500, { error: e.message });
     else res.end();
   }
-}).listen(PORT, () => console.log(`http://localhost:${PORT}`));
+})
+// HOST: Standard nur localhost; auf dem Server nur die Docker-Gateway-Adresse für Traefik.
+.listen(PORT, HOST, () => console.log(`http://${HOST}:${PORT}`));
