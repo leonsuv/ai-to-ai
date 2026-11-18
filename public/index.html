@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<title>ai-to-ai</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --bg:#0f1115; --panel:#181b22; --line:#2a2f3a; --fg:#e6e8ee; --dim:#8a91a0; --a:#6aa9ff; --b:#ff9f6a; --ok:#5fd38d; --bad:#ff6a6a; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.5 system-ui, sans-serif; background:var(--bg); color:var(--fg); display:flex; height:100vh; }
+  aside { width:280px; border-right:1px solid var(--line); display:flex; flex-direction:column; flex:none; }
+  aside header { padding:12px; border-bottom:1px solid var(--line); display:flex; gap:8px; align-items:center; justify-content:space-between; font-weight:600; }
+  #list { overflow-y:auto; flex:1; }
+  .item { padding:10px 12px; border-bottom:1px solid var(--line); cursor:pointer; }
+  .item:hover { background:var(--panel); } .item.sel { background:var(--panel); border-left:3px solid var(--a); }
+  .item .t { font-size:12px; display:flex; justify-content:space-between; color:var(--dim); }
+  .item .m { font-size:12px; margin:2px 0; word-break:break-all; }
+  .item .o { font-size:12px; color:var(--dim); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .st { font-weight:600; } .st.running { color:var(--a); } .st.done { color:var(--ok); } .st.error { color:var(--bad); } .st.stopped { color:var(--b); }
+  section { flex:1; overflow-y:auto; padding:16px 24px 40px; }
+  .agents { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:12px; display:flex; flex-direction:column; gap:8px; }
+  .card h3 { margin:0; font-size:13px; }
+  #card0 h3 { color:var(--a); } #card1 h3 { color:var(--b); }
+  label { font-size:12px; color:var(--dim); display:block; }
+  input, select, textarea { width:100%; background:var(--bg); color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:6px 8px; font:inherit; }
+  textarea { resize:vertical; min-height:70px; }
+  .row { display:flex; gap:12px; align-items:end; margin-top:16px; }
+  .row > div { flex:1; } .row > .narrow { flex:0 0 110px; }
+  button { background:var(--a); color:#0b0d12; border:0; border-radius:6px; padding:8px 18px; font-weight:600; cursor:pointer; }
+  button.stop { background:var(--bad); } button.ghost { background:var(--panel); color:var(--fg); border:1px solid var(--line); }
+  button.small { padding:4px 10px; font-size:12px; }
+  #log { margin-top:16px; display:flex; flex-direction:column; gap:10px; }
+  .msg { padding:10px 12px; border-radius:8px; border:1px solid var(--line); background:var(--panel); white-space:pre-wrap; word-wrap:break-word; max-width:85%; }
+  .msg .who { font-size:11px; color:var(--dim); margin-bottom:4px; }
+  .msg.a { border-left:3px solid var(--a); align-self:flex-start; } .msg.b { border-left:3px solid var(--b); align-self:flex-end; }
+  .msg.open { align-self:center; border-style:dashed; max-width:100%; color:var(--dim); }
+  .bar { display:flex; gap:10px; align-items:center; justify-content:space-between; }
+  .err { color:var(--bad); margin-top:12px; }
+  .hidden { display:none; }
+</style>
+</head>
+<body>
+<aside>
+  <header>Sessions <button class="small" id="newBtn">+ Neu</button></header>
+  <div id="list"></div>
+</aside>
+
+<section>
+  <div id="form">
+    <div class="agents">
+      <div class="card" id="card0"><h3>Agent 1</h3></div>
+      <div class="card" id="card1"><h3>Agent 2</h3></div>
+    </div>
+    <div class="row">
+      <div>
+        <label>Startnachricht (geht an Agent 1 als User-Nachricht)</label>
+        <textarea id="opening">Hi! Worüber möchtest du reden?</textarea>
+      </div>
+      <div class="narrow"><label>Max. Züge</label><input id="maxTurns" type="number" min="1" max="500" value="10"></div>
+      <button id="go">Start</button>
+    </div>
+    <div id="formErr" class="err"></div>
+  </div>
+
+  <div id="view" class="hidden">
+    <div class="bar">
+      <div><span id="vStatus" class="st"></span> <span id="vInfo" style="color:var(--dim)"></span></div>
+      <div style="display:flex;gap:8px">
+        <button id="stopBtn" class="stop small">Stop</button>
+        <button id="resumeBtn" class="small hidden">Fortsetzen</button>
+        <button id="delBtn" class="ghost small">Löschen</button>
+      </div>
+    </div>
+    <div id="vErr" class="err"></div>
+    <div id="log"></div>
+  </div>
+</section>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const defaults = [
+  { model: 'anthropic/claude-haiku-4.5' },
+  { model: 'openai/gpt-4o-mini' },
+];
+let providers = [], selected = null, viewCtrl = null, lastTxt = null, cfgModels = [];
+
+// ---------- Formular ----------
+function buildCard(i) {
+  const el = $('#card' + i);
+  el.insertAdjacentHTML('beforeend', `
+    <div><label>Provider</label><select class="prov"></select></div>
+    <div><label>Modell</label><input class="model" list="models${i}" value="${defaults[i].model}"><datalist id="models${i}"></datalist></div>
+    <div><label>System-Prompt (optional)</label><textarea class="sys" placeholder="leer = keiner"></textarea></div>`);
+  const sel = el.querySelector('.prov');
+  sel.innerHTML = providers.map((p) => `<option value="${p.id}">${p.label}</option>`).join('');
+  sel.onchange = () => loadModels(i);
+  loadModels(i);
+}
+async function loadModels(i) {
+  const el = $('#card' + i);
+  try {
+    const list = await (await fetch('/api/models?provider=' + el.querySelector('.prov').value)).json();
+    el.querySelector('datalist').innerHTML = list.map((m) => `<option value="${m.id}">${m.name}</option>`).join('');
+  } catch {}
+}
+function agentCfg(i) {
+  const el = $('#card' + i);
+  return { provider: el.querySelector('.prov').value, model: el.querySelector('.model').value.trim(), system: el.querySelector('.sys').value.trim() || undefined };
+}
+
+$('#go').onclick = async () => {
+  $('#formErr').textContent = '';
+  const res = await fetch('/api/sessions', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ agents: [agentCfg(0), agentCfg(1)], opening: $('#opening').value, maxTurns: +$('#maxTurns').value }),
+  });
+  const j = await res.json();
+  if (!res.ok) return ($('#formErr').textContent = j.error);
+  select(j.id);
+  refreshList();
+};
+$('#newBtn').onclick = () => select(null);
+
+// ---------- Liste ----------
+async function refreshList() {
+  const list = await (await fetch('/api/sessions')).json();
+  $('#list').innerHTML = list.map((s) => `
+    <div class="item ${s.id === selected ? 'sel' : ''}" data-id="${s.id}">
+      <div class="t"><span class="st ${s.status}">${s.status}</span><span>${new Date(s.createdAt).toLocaleString()} · ${s.turns}/${s.maxTurns}</span></div>
+      <div class="m">${esc(s.models[0])} ⇄ ${esc(s.models[1])}</div>
+      <div class="o">${esc(s.opening)}</div>
+    </div>`).join('') || '<div class="item" style="cursor:default;color:var(--dim)">Noch keine Sessions</div>';
+  document.querySelectorAll('.item[data-id]').forEach((e) => (e.onclick = () => select(e.dataset.id)));
+}
+const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+setInterval(refreshList, 2000);
+
+// ---------- Session-Ansicht ----------
+function setStatus(status, error) {
+  $('#vStatus').textContent = status;
+  $('#vStatus').className = 'st ' + status;
+  $('#vErr').textContent = error || '';
+  $('#stopBtn').classList.toggle('hidden', status !== 'running');
+  $('#resumeBtn').classList.toggle('hidden', status === 'running');
+}
+function addMsg(cls, who, text) {
+  const d = document.createElement('div');
+  d.className = 'msg ' + cls;
+  d.innerHTML = '<div class="who"></div><div class="txt"></div>';
+  d.querySelector('.who').textContent = who;
+  d.querySelector('.txt').textContent = text;
+  $('#log').appendChild(d);
+  return d.querySelector('.txt');
+}
+
+function select(id) {
+  selected = id;
+  viewCtrl?.abort(); // schließt nur den Zuschauer-Stream, die Session läuft weiter
+  $('#form').classList.toggle('hidden', !!id);
+  $('#view').classList.toggle('hidden', !id);
+  refreshList();
+  if (id) watch(id);
+}
+
+async function watch(id) {
+  viewCtrl = new AbortController();
+  const ctrl = viewCtrl;
+  $('#log').innerHTML = ''; lastTxt = null;
+  try {
+    const res = await fetch(`/api/sessions/${id}/stream`, { signal: ctrl.signal });
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buf = '';
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += value;
+      let nl;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl); buf = buf.slice(nl + 1);
+        if (line) handle(JSON.parse(line));
+      }
+    }
+  } catch (e) { if (e.name !== 'AbortError') $('#vErr').textContent = e.message; }
+  if (selected === id && ctrl === viewCtrl) refreshList();
+}
+
+function handle(ev) {
+  if (ev.type === 'snapshot') {
+    const s = ev.session, models = s.config.agents.map((a) => a.model);
+    cfgModels = models;
+    $('#vInfo').textContent = `${s.id} · ${models[0]} ⇄ ${models[1]} · max ${s.config.maxTurns} Züge`;
+    setStatus(s.status, s.error);
+    for (const m of s.messages) renderMsg(m);
+  } else if (ev.type === 'opening') addMsg('open', `Startnachricht → Agent ${ev.to + 1}`, ev.text);
+  else if (ev.type === 'start') { $('#vErr').textContent = ''; renderMsg({ kind: 'msg', agent: ev.agent, turn: ev.turn, text: '' }); }
+  else if (ev.type === 'delta') { lastTxt.textContent += ev.text; lastTxt.scrollIntoView({ block: 'end' }); }
+  else if (ev.type === 'retry') $('#vErr').textContent = `Wiederholung ${ev.attempt} in ${ev.wait}s (Agent ${ev.agent + 1}): ${ev.message}`;
+  else if (ev.type === 'status') setStatus(ev.status, ev.message);
+}
+function renderMsg(m) {
+  lastTxt = m.kind === 'opening'
+    ? addMsg('open', `Startnachricht → Agent ${m.agent + 1}`, m.text)
+    : addMsg(m.agent ? 'b' : 'a', `Agent ${m.agent + 1} · ${cfgModels[m.agent]} · Zug ${m.turn + 1}`, m.text);
+}
+
+$('#stopBtn').onclick = () => fetch(`/api/sessions/${selected}/stop`, { method: 'POST' });
+$('#resumeBtn').onclick = async () => {
+  await fetch(`/api/sessions/${selected}/resume`, { method: 'POST' });
+  select(selected);
+};
+$('#delBtn').onclick = async () => {
+  if (!confirm('Session löschen?')) return;
+  await fetch(`/api/sessions/${selected}`, { method: 'DELETE' });
+  select(null);
+};
+
+(async () => {
+  providers = await (await fetch('/api/providers')).json();
+  buildCard(0); buildCard(1);
+  refreshList();
+})();
+</script>
+</body>
+</html>
